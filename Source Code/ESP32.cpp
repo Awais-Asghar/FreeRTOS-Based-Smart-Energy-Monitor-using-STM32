@@ -3,12 +3,13 @@
 #include <FirebaseESP32.h>
 
 // ================= WIFI =================
-#define WIFI_SSID     "Hotspot"
-#define WIFI_PASSWORD "password"
+// Put your own values here. Never share or upload this file with real secrets.
+#define WIFI_SSID     "YOUR_WIFI_NAME"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 
 // ================= FIREBASE =================
-#define DATABASE_URL "https://power-monitoring-and-billing-default-rtdb.firebaseio.com/"
-#define DATABASE_SECRET "24TVbWhqMmP3HZpSxzV9FDthDwpyqLpzFLBmDKvL"
+#define DATABASE_URL    "https://power-monitoring-and-billing-default-rtdb.firebaseio.com/"
+#define DATABASE_SECRET "YOUR_NEW_FIREBASE_DATABASE_SECRET"
 
 // ================= FIREBASE OBJECTS =================
 FirebaseData fbdo;
@@ -18,12 +19,13 @@ FirebaseConfig config;
 // ================= ENERGY PARAMETERS =================
 float vrms = 0.0;
 float irms = 0.0;
-float power = 0.0;
+float power = 0.0;        // estimated real power in watts
 float energy_kWh = 0.0;
 float bill = 0.0;
 
+// Assumed power factor. This is an estimate, not a measurement.
 float powerFactor = 0.9;
-float costPerUnit = 6.5;
+float costPerUnit = 6.5;  // rupees per kWh
 
 unsigned long lastCalcTime = 0;
 
@@ -31,15 +33,20 @@ unsigned long lastCalcTime = 0;
 SemaphoreHandle_t dataMutex;
 
 // ================= UART PARSER =================
-bool parsePacket(String pkt)
+// Expected packet: <VRMS=229.85,IRMS=0.4123>
+bool parsePacket(const String &pkt)
 {
   int v = pkt.indexOf("VRMS=");
   int i = pkt.indexOf("IRMS=");
+  int comma = pkt.indexOf(',');
+  int end = pkt.indexOf('>');
 
-  if (v < 0 || i < 0) return false;
+  // Reject damaged or incomplete packets
+  if (v < 0 || i < 0 || comma < 0 || end < 0) return false;
+  if (!(v < comma && comma < i && i < end)) return false;
 
-  float v_val = pkt.substring(v + 5, pkt.indexOf(",", v)).toFloat();
-  float i_val = pkt.substring(i + 5, pkt.indexOf(">")).toFloat();
+  float v_val = pkt.substring(v + 5, comma).toFloat();
+  float i_val = pkt.substring(i + 5, end).toFloat();
 
   xSemaphoreTake(dataMutex, portMAX_DELAY);
   vrms = v_val;
@@ -58,7 +65,7 @@ void calculateEnergy()
     return;
   }
 
-  float dt = (now - lastCalcTime) / 3600000.0;
+  float dt = (now - lastCalcTime) / 3600000.0;   // elapsed time in hours
   lastCalcTime = now;
 
   xSemaphoreTake(dataMutex, portMAX_DELAY);
@@ -78,7 +85,7 @@ void printToSerial()
   Serial.printf("Current   : %.4f A\n", irms);
   Serial.printf("Power     : %.2f W\n", power);
   Serial.printf("Energy    : %.6f kWh\n", energy_kWh);
-  Serial.printf("Bill      : ₿%.2f\n", bill);
+  Serial.printf("Bill      : Rs %.2f\n", bill);
   Serial.println("==========================\n");
 
   xSemaphoreGive(dataMutex);
@@ -106,7 +113,7 @@ void uploadToCloud()
 
 // ================= TASKS =================
 
-// UART RECEIVE TASK (Core 1)
+// UART receive task (core 1)
 void uartTask(void *pv)
 {
   String rx = "";
@@ -114,8 +121,9 @@ void uartTask(void *pv)
   for (;;) {
     while (Serial1.available()) {
       char c = Serial1.read();
-      if (c == '<') rx = "";
+      if (c == '<') rx = "";          // start of a new packet
       rx += c;
+      if (rx.length() > 64) rx = "";  // protect against runaway garbage
       if (c == '>') {
         parsePacket(rx);
         rx = "";
@@ -125,7 +133,7 @@ void uartTask(void *pv)
   }
 }
 
-// ENERGY CALC TASK (Core 1)
+// Energy calculation task (core 1)
 void energyTask(void *pv)
 {
   for (;;) {
@@ -134,7 +142,7 @@ void energyTask(void *pv)
   }
 }
 
-// CLOUD TASK (Core 0)
+// Cloud task (core 0), so slow network calls never block UART parsing
 void cloudTask(void *pv)
 {
   for (;;) {
@@ -148,7 +156,7 @@ void cloudTask(void *pv)
 void setup()
 {
   Serial.begin(115200);
-  Serial1.begin(115200, SERIAL_8N1, 16, 17);
+  Serial1.begin(115200, SERIAL_8N1, 16, 17);   // RX = 16, TX = 17
 
   dataMutex = xSemaphoreCreateMutex();
 
@@ -163,10 +171,10 @@ void setup()
   // Firebase
   config.database_url = DATABASE_URL;
   config.signer.tokens.legacy_token = DATABASE_SECRET;
-  Firebase.begin(&config, a&auth);
+  Firebase.begin(&config, &auth);
   Firebase.reconnectWiFi(true);
 
-  // ================= TASK CREATION =================
+  // Task creation: function, name, stack, parameter, priority, handle, core
   xTaskCreatePinnedToCore(uartTask,   "UART Task",   4096, NULL, 2, NULL, 1);
   xTaskCreatePinnedToCore(energyTask, "Energy Task", 4096, NULL, 1, NULL, 1);
   xTaskCreatePinnedToCore(cloudTask,  "Cloud Task",  8192, NULL, 1, NULL, 0);
@@ -177,5 +185,5 @@ void setup()
 // ================= LOOP =================
 void loop()
 {
-  // Empty – FreeRTOS handles everything
+  // Empty on purpose: FreeRTOS tasks do all the work
 }
